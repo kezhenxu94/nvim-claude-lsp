@@ -5,7 +5,7 @@ LSP-powered completions for [Claude Code CLI](https://claude.ai/code) chat input
 When you press **Ctrl+G** in Claude Code to compose a message in Neovim, this plugin activates LSP completions for:
 
 - **Slash commands**: `/help`, `/clear`, `/compact`, `/memory`, `/model`, and more — with inline documentation
-- **User-installed skills**: auto-discovered from `~/.claude/plugins/` at startup
+- **User-installed skills**: auto-discovered at startup from your personal skills (`~/.claude/skills/`) and enabled plugins; `$CLAUDE_CONFIG_DIR` replaces `~/.claude` when set
 - **File references**: `@path/to/file` completions from your project root
 
 ## Requirements
@@ -61,7 +61,7 @@ If the `markdown` treesitter parser is installed, it is automatically used for C
 
 When Claude Code opens Neovim with a temp file in `/tmp/claude-<uid>/`, this plugin detects the buffer by its path pattern and attaches a custom LSP server. The LSP server:
 
-1. **On startup** — scans `~/.claude/plugins/` for skill markdown files (reads `name` + `description` from YAML frontmatter) and merges them with built-in commands
+1. **On startup** — scans your personal skills and enabled plugins for skill markdown files (reads `name` + `description` from YAML frontmatter) and merges them with built-in commands
 2. **On `textDocument/completion`** — returns slash commands or `@file` completions depending on trigger character
 3. **On `textDocument/hover`** — returns documentation for the `/command` under the cursor
 
