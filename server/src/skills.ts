@@ -39,6 +39,11 @@ function* walkMarkdownFiles(dir: string): Generator<string> {
   }
 }
 
+/** Claude Code's config directory, honouring CLAUDE_CONFIG_DIR like the CLI does. */
+function claudeConfigDir(): string {
+  return process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
+}
+
 export interface Plugin {
   /** Display name — the part before `@` in the plugin id, e.g. "context7" */
   name: string;
@@ -58,11 +63,12 @@ export function discoverPlugins(): Plugin[] {
       timeout: 3000,
     });
     if (result.status !== 0 || !result.stdout) return [];
-    const raw: Array<{ id: string; enabled: boolean; installPath: string }> = JSON.parse(
+    const raw: Array<{ id: string; enabled: boolean; installPath?: string }> = JSON.parse(
       result.stdout
     );
     return raw
-      .filter((p) => p.enabled)
+      // Builtin plugins ship inside the CLI and have no installPath.
+      .filter((p): p is typeof p & { installPath: string } => p.enabled && !!p.installPath)
       .map((p) => ({
         name: p.id.split("@")[0], // "context7@claude-plugins-official" → "context7"
         id: p.id,
@@ -86,11 +92,30 @@ function getEnabledPluginSkillDirs(): string[] {
 }
 
 /**
- * Read plugin metadata from ~/.claude/plugins/installed_plugins.json.
+ * Yield <config dir>/skills/<name>/SKILL.md, the only layout Claude Code loads
+ * personal skills from; anything else in that directory is not a skill.
+ */
+function* personalSkillFiles(): Generator<string> {
+  const skillsDir = path.join(claudeConfigDir(), "skills");
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(skillsDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+    const skillFile = path.join(skillsDir, entry.name, "SKILL.md");
+    if (fs.existsSync(skillFile)) yield skillFile;
+  }
+}
+
+/**
+ * Read plugin metadata from <config dir>/plugins/installed_plugins.json.
  * Used as a fallback when `claude plugins list --json` is unavailable.
  */
 function discoverPluginsFromFile(): Plugin[] {
-  const jsonPath = path.join(os.homedir(), ".claude", "plugins", "installed_plugins.json");
+  const jsonPath = path.join(claudeConfigDir(), "plugins", "installed_plugins.json");
   try {
     const raw = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
     const result: Plugin[] = [];
@@ -150,8 +175,11 @@ export function discoverPluginCommands(): SlashCommand[] {
 /**
  * Discover Claude Code skills from (in priority order):
  *   1. <projectDir>/.claude/        — project-local skills (highest priority)
- *   2. <plugin installPath>/skills/ — enabled plugins (via `claude plugins list --json`)
- *   3. ~/.claude/plugins/           — fallback if claude CLI is unavailable
+ *   2. <config dir>/skills/<name>/SKILL.md — personal skills
+ *   3. <plugin installPath>/skills/ — enabled plugins (via `claude plugins list --json`)
+ *   4. <config dir>/plugins/        — fallback if claude CLI is unavailable
+ *
+ * <config dir> is $CLAUDE_CONFIG_DIR, or ~/.claude when unset.
  *
  * Higher-priority skills override lower-priority ones with the same name.
  */
@@ -159,23 +187,26 @@ export function discoverSkills(projectDir?: string): SlashCommand[] {
   const skills: SlashCommand[] = [];
   const seen = new Set<string>();
 
-  const dirs: string[] = [];
+  const sources: Iterable<string>[] = [];
 
   // 1. Project-local (highest priority)
   if (projectDir) {
-    dirs.push(path.join(projectDir, ".claude"));
+    sources.push(walkMarkdownFiles(path.join(projectDir, ".claude")));
   }
 
-  // 2. Enabled plugin skill dirs via CLI; fallback to scanning ~/.claude/plugins/ directly
+  // 2. Personal skills
+  sources.push(personalSkillFiles());
+
+  // 3. Enabled plugin skill dirs via CLI; fallback to scanning <config dir>/plugins/ directly
   const pluginDirs = getEnabledPluginSkillDirs();
   if (pluginDirs.length > 0) {
-    dirs.push(...pluginDirs);
+    sources.push(...pluginDirs.map((dir) => walkMarkdownFiles(dir)));
   } else {
-    dirs.push(path.join(os.homedir(), ".claude", "plugins"));
+    sources.push(walkMarkdownFiles(path.join(claudeConfigDir(), "plugins")));
   }
 
-  for (const dir of dirs) {
-    for (const filePath of walkMarkdownFiles(dir)) {
+  for (const source of sources) {
+    for (const filePath of source) {
       let content: string;
       try {
         content = fs.readFileSync(filePath, "utf8");
