@@ -9401,6 +9401,9 @@ function* walkMarkdownFiles(dir) {
     }
   }
 }
+function claudeConfigDir() {
+  return process.env.CLAUDE_CONFIG_DIR || path2.join(os.homedir(), ".claude");
+}
 function discoverPlugins() {
   try {
     const result = (0, import_child_process.spawnSync)("claude", ["plugins", "list", "--json"], {
@@ -9411,7 +9414,7 @@ function discoverPlugins() {
     const raw = JSON.parse(
       result.stdout
     );
-    return raw.filter((p) => p.enabled).map((p) => ({
+    return raw.filter((p) => p.enabled && !!p.installPath).map((p) => ({
       name: p.id.split("@")[0],
       // "context7@claude-plugins-official" → "context7"
       id: p.id,
@@ -9428,8 +9431,22 @@ function getEnabledPluginSkillDirs() {
   }
   return [];
 }
+function* personalSkillFiles() {
+  const skillsDir = path2.join(claudeConfigDir(), "skills");
+  let entries;
+  try {
+    entries = fs2.readdirSync(skillsDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+    const skillFile = path2.join(skillsDir, entry.name, "SKILL.md");
+    if (fs2.existsSync(skillFile)) yield skillFile;
+  }
+}
 function discoverPluginsFromFile() {
-  const jsonPath = path2.join(os.homedir(), ".claude", "plugins", "installed_plugins.json");
+  const jsonPath = path2.join(claudeConfigDir(), "plugins", "installed_plugins.json");
   try {
     const raw = JSON.parse(fs2.readFileSync(jsonPath, "utf8"));
     const result = [];
@@ -9479,18 +9496,19 @@ ${desc}`
 function discoverSkills(projectDir) {
   const skills = [];
   const seen = /* @__PURE__ */ new Set();
-  const dirs = [];
+  const sources = [];
   if (projectDir) {
-    dirs.push(path2.join(projectDir, ".claude"));
+    sources.push(walkMarkdownFiles(path2.join(projectDir, ".claude")));
   }
+  sources.push(personalSkillFiles());
   const pluginDirs = getEnabledPluginSkillDirs();
   if (pluginDirs.length > 0) {
-    dirs.push(...pluginDirs);
+    sources.push(...pluginDirs.map((dir) => walkMarkdownFiles(dir)));
   } else {
-    dirs.push(path2.join(os.homedir(), ".claude", "plugins"));
+    sources.push(walkMarkdownFiles(path2.join(claudeConfigDir(), "plugins")));
   }
-  for (const dir of dirs) {
-    for (const filePath of walkMarkdownFiles(dir)) {
+  for (const source of sources) {
+    for (const filePath of source) {
       let content;
       try {
         content = fs2.readFileSync(filePath, "utf8");
